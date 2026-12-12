@@ -9,12 +9,11 @@ URLs. Every `POST /chat` carries the full history; the service stores nothing.
 A **RAG** pipeline with an LLM at both ends:
 
 1. **Guard.** A regex catches obvious **prompt injection** before any LLM call.
-2. **Planner (LLM).** Reads the history, returns structured JSON: an action (clarify /
-   recommend / compare / refuse / close), a running summary of the role, and one short
-   **search query per need**.
-3. **Retrieve (BM25).** Each query is scored separately and the ranked lists merged with
-   **reciprocal rank fusion**, giving a **candidate pool** of 80.
-4. **Rerank (LLM).** The model picks ids from that pool only. It never sees the catalog.
+2. **Planner (LLM).** Returns structured JSON: an action (clarify / recommend / compare /
+   refuse / close), a summary of the role, and one short **search query per need**.
+3. **Retrieve (BM25).** Each query scored separately, lists merged by **reciprocal rank
+   fusion**, giving a **candidate pool** of 80.
+4. **Rerank (LLM).** The model picks ids from that pool only; it never sees the catalog.
 5. **Validate.** Unknown ids dropped, duplicates removed, capped at 10. URLs are looked up
    by id, never generated, so a **hallucinated** URL is structurally impossible.
 
@@ -35,8 +34,7 @@ hand-written fixtures. On the real catalog it was wrong:
 
 `Assessment Exercises` is **E**, not A; and the catalog spells it `Biodata & Situational
 Judgment` where the docs spell it `Judgement`, so 17 items matched nothing. I found it by
-printing the letter distribution and noticing B and E were absent. A test now asserts all
-eight resolve.
+printing the letter distribution and noticing B and E were absent. A test now covers it.
 
 ## Retrieval: BM25, chosen on evidence
 
@@ -61,9 +59,9 @@ file's final table as ground truth. The retrieval rows need no API key:
 Three findings drove the design. **Pool coverage rose 0.684 → 0.880** by widening the pool
 to 80 and always adding a "personality" and a "cognitive ability" query — OPQ32r is in
 most expected shortlists even when the user never says the word. **Raw Recall@5 stayed
-near 0.40** whatever I changed in retrieval, so retrieval's job is coverage and ordering
-the top five is the reranker's. And **the reranker closes 59%** of the gap between raw
-retrieval and what the pool allows, which is what justifies the second LLM call.
+near 0.40** whatever I changed in retrieval, so retrieval's job is coverage and ranking
+the top five is the reranker's. And **the reranker closes 59%** of that gap, which is what
+justifies the second LLM call.
 
 Classifying all 43 expected assessments by why they were missed says where the headroom
 is: 47% were **in the pool but ranked below 5** (OPQ32r sat at rank 9, 39 and 50 in three
@@ -77,8 +75,8 @@ on these ten public cases, so I expect the holdout traces to score lower.
 
 ## Guardrails
 
-- **Refuse** off-topic, legal and injection attempts, but keep an agreed shortlist: a
-  HIPAA side question (case C7) should not throw away accepted work.
+- **Refuse** off-topic, legal and injection attempts, but keep an agreed shortlist: the
+  HIPAA question in case C7 should not throw away accepted work.
 - **Clarify** at most twice, then commit. The samples settle a shortlist by turn 2–3.
 - **The closing turn keeps the shortlist.** Recall@5 is scored on the final response, so
   closing with `recommendations: []` scores zero on every polite goodbye. Every sample
