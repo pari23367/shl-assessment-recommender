@@ -1,0 +1,7 @@
+# The image is built on linux/amd64. Force LF so a Windows checkout can never ship
+# CRLF into a shell script or the Dockerfile, which would break the build.
+* text=auto eol=lf
+*.sh    text eol=lf
+*.py    text eol=lf
+Dockerfile text eol=lf
+*.json  text eol=lf
