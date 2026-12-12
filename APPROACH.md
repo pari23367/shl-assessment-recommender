@@ -18,15 +18,15 @@ A **RAG** pipeline with an LLM at both ends:
 5. **Validate.** Unknown ids dropped, duplicates removed, capped at 10. URLs are looked up
    by id, never generated, so a **hallucinated** URL is structurally impossible.
 
-The reply renders the shortlist as a markdown table. That is deliberate: the service is
-stateless, so the next call recovers the shortlist by parsing catalog URLs out of its own
-previous reply. That is how "drop the OPQ32r" edits a list instead of restarting.
+The reply renders the shortlist as a markdown table. That is deliberate: being stateless,
+the next call recovers the shortlist by parsing catalog URLs out of its own previous
+reply. That is how "drop the OPQ32r" edits a list instead of restarting.
 
 ## The catalog, and a bug worth reporting
 
 377 assessments, 8 test types. Types arrive as full names (`Knowledge & Skills`) but the
-API wants letters (`K`). My first mapping took each name's **first letter**. It looked
-right and passed my hand-written fixtures. On the real catalog it was wrong:
+API wants letters (`K`). My first mapping took each name's **first letter**. It passed my
+hand-written fixtures. On the real catalog it was wrong:
 
 | mapping | letters produced | items with no type |
 |---|---|---|
@@ -42,18 +42,17 @@ eight resolve.
 
 The useful tokens here are product names — "Java 8", "OPQ32r", "Verify G+" — and a
 sentence encoder blurs exactly those ("Java" near "JavaScript"). BM25 rewards the exact
-token, builds in 12 ms, answers in under 1 ms, avoids the contract's Chroma rules, and
+token, builds in 12 ms, answers in under 1 ms, avoids the contract's Chroma rules and
 cannot fail at startup.
 
-I scored against the 10 sample conversations (43 expected assessments), treating the final
-table in each file as ground truth. The first four rows need no API key, so they are free
-to rerun: `python -m eval.retrieval_eval`.
+I scored against the 10 sample conversations (43 expected assessments), treating each
+file's final table as ground truth. The retrieval rows need no API key:
+`python -m eval.retrieval_eval`.
 
 | configuration | Recall@5 | pool coverage |
 |---|---|---|
 | no LLM at all, retrieval fallback | 0.211 | — |
 | BM25, single concatenated query, pool 30 | 0.402 | 0.684 |
-| BM25, one query per sentence, pool 30 | 0.362 | 0.690 |
 | + personality/cognitive queries, pool 80 | 0.402 | **0.880** |
 | **full pipeline, LLM reranked** | **0.640** | 0.880 |
 | perfect reranking of that pool | 0.820 | — |
@@ -85,24 +84,22 @@ on these ten public cases, so I expect the holdout traces to score lower.
   closing with `recommendations: []` scores zero on every polite goodbye. Every sample
   case repeats its table on close, and so does this agent.
 - **Every failure path returns valid JSON.** If the planner cannot reach the endpoint the
-  second call is skipped, cutting the worst case from **9.6 s to 4.7 s**, inside the 30 s
-  cap; the agent falls back to retrieval order and still answers.
+  second call is skipped, cutting the worst case from **9.6 s to 4.7 s**; the agent falls
+  back to retrieval order and still answers.
 
 ## How I tested
 
-**Unit probes** — `pytest -q`, 25 tests, mocked LLM, no network: schema on every path,
+**25 unit probes** (`pytest -q`, mocked LLM, no network) cover schema on every path,
 catalog-only URLs, hallucinated ids dropped, injection refused without an LLM call, the
-clarify budget, refinement, the closing-turn shortlist. All pass.
+clarify budget, refinement and the closing-turn shortlist.
 
-**Contract checks** — started exactly as the validator does (dummy key, unreachable LLM,
-port 8937). `/health` returned 200 in **2 s** against a 120 s limit; malformed bodies
-returned 422; the OpenAPI model is exactly `reply, recommendations, end_of_conversation`
-with items `name, url, test_type`.
+**Contract checks** ran the service as the validator does — dummy key, unreachable LLM,
+port 8937: `/health` 200 in 2 s against a 120 s limit, malformed bodies 422, OpenAPI model
+exactly as specified.
 
-**End-to-end** — `eval/scripted_replay.py` replays each case's recorded user turns through
-the full pipeline, asserting the schema and catalog-only URLs on **every** turn: 38 turns,
-zero violations. `eval/replay.py` does the same with an LLM-simulated recruiter, closer to
-the real harness but non-deterministic.
+**End-to-end**, `eval/scripted_replay.py` replays each case's recorded user turns and
+asserts the contract on *every* turn: 38 turns, zero violations. `eval/replay.py` is the
+same with an LLM-simulated recruiter — closer to the real harness, non-deterministic.
 
 ## What didn't work
 
