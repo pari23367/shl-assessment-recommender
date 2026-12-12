@@ -121,13 +121,17 @@ class Agent:
         )
         transcript = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in messages)
 
+        llm_down = False
         try:
             plan = llm.complete_json(
                 PLANNER.replace("{max_q}", str(MAX_CLARIFY)).replace("{asked}", str(asked)),
                 transcript,
             )
         except Exception as exc:
+            # An endpoint that refused the planner will refuse the second call too.
+            # Skipping it keeps the worst case well inside the 30 s cap.
             log.warning("planner failed (%s); defaulting to recommend", exc)
+            llm_down = True
             plan = {"action": "recommend", "search_queries": [last], "role_summary": last}
 
         if not isinstance(plan, dict):
@@ -139,7 +143,7 @@ class Agent:
             return _response(REFUSAL, self._drop_excluded(previous, excluded))
 
         if action == "compare":
-            return self._compare(plan, last, previous, excluded)
+            return self._compare(plan, last, previous, excluded, llm_down)
 
         if action == "close":
             kept = self._drop_excluded(previous, excluded)
@@ -147,17 +151,19 @@ class Agent:
                 prose = "Locked in. Here is your final shortlist."
                 return _response(_render(prose, kept[:MAX_RECS]), kept[:MAX_RECS], end=True)
             # Nothing committed yet: recommend rather than end empty-handed.
-            return self._recommend(plan, messages, previous, excluded, end=True)
+            return self._recommend(plan, messages, previous, excluded,
+                                   end=True, llm_down=llm_down)
 
         if action == "clarify" and asked < MAX_CLARIFY and not previous:
             question = str(plan.get("clarifying_question") or "").strip() or VAGUE_FALLBACK
             return _response(question)
 
-        return self._recommend(plan, messages, previous, excluded)
+        return self._recommend(plan, messages, previous, excluded, llm_down=llm_down)
 
     # -------------------------------------------------------------- recommend ---
     def _recommend(self, plan: dict, messages: list[dict], previous: list[Item],
-                   excluded: list[str], end: bool = False) -> dict:
+                   excluded: list[str], end: bool = False,
+                   llm_down: bool = False) -> dict:
         needs = str(plan.get("role_summary") or messages[-1]["content"]).strip()
         queries = [str(q) for q in plan.get("search_queries") or [] if str(q).strip()]
         if not queries:
@@ -190,19 +196,23 @@ class Agent:
                               "they asked to change it:\n"
                               + "\n".join(f"[{i.id}] {i.name}" for i in kept) + "\n\n")
 
-        try:
-            out = llm.complete_json(
-                RECOMMENDER.replace("{needs}", needs)
-                           .replace("{types}", ", ".join(sorted(wanted)) or "any")
-                           .replace("{excluded}", ", ".join(excluded) or "nothing")
-                           .replace("{previous}", previous_block)
-                           .replace("{candidates}", "\n".join(c.card() for c in candidates)),
-                "Choose the shortlist now.",
-            )
-            ids, prose = out.get("ids") or [], str(out.get("reply") or "").strip()
-        except Exception as exc:
-            log.warning("recommender failed (%s); falling back to retrieval order", exc)
-            ids, prose = [], ""
+        ids: list = []
+        prose = ""
+        if not llm_down:
+            try:
+                out = llm.complete_json(
+                    RECOMMENDER.replace("{needs}", needs)
+                               .replace("{types}", ", ".join(sorted(wanted)) or "any")
+                               .replace("{excluded}", ", ".join(excluded) or "nothing")
+                               .replace("{previous}", previous_block)
+                               .replace("{candidates}",
+                                        "\n".join(c.card() for c in candidates)),
+                    "Choose the shortlist now.",
+                )
+                ids = out.get("ids") or []
+                prose = str(out.get("reply") or "").strip()
+            except Exception as exc:
+                log.warning("recommender failed (%s); using retrieval order", exc)
 
         allowed = {c.id for c in candidates}
         chosen: list[Item] = []
@@ -228,7 +238,7 @@ class Agent:
 
     # ----------------------------------------------------------------- compare ---
     def _compare(self, plan: dict, question: str, previous: list[Item],
-                 excluded: list[str]) -> dict:
+                 excluded: list[str], llm_down: bool = False) -> dict:
         names = [str(n) for n in plan.get("compare_names") or [] if str(n).strip()]
         items: list[Item] = []
         for name in names:
@@ -243,16 +253,21 @@ class Agent:
                 "full names as they appear in the catalog?"
             )
 
-        try:
-            prose = str(llm.complete_json(
-                COMPARER.replace("{cards}", "\n".join(i.card(500) for i in items[:6]))
-                        .replace("{question}", question),
-                "Answer now.",
-            ).get("reply") or "").strip()
-        except Exception as exc:
-            log.warning("comparer failed (%s); falling back to catalog cards", exc)
-            prose = "Here is what the catalog says about each:\n\n" + \
-                    "\n".join(i.card(300) for i in items[:4])
+        prose = ""
+        if not llm_down:
+            try:
+                prose = str(llm.complete_json(
+                    COMPARER.replace("{cards}",
+                                     "\n".join(i.card(500) for i in items[:6]))
+                            .replace("{question}", question),
+                    "Answer now.",
+                ).get("reply") or "").strip()
+            except Exception as exc:
+                log.warning("comparer failed (%s); using catalog cards", exc)
+        if not prose:
+            # Still grounded: these cards are catalog text, not model output.
+            prose = ("Here is what the catalog says about each:\n\n"
+                     + "\n".join(i.card(300) for i in items[:4]))
 
         # Carry the committed shortlist through: a comparison is a side question, and
         # Recall@5 is scored on whatever the final response holds.
